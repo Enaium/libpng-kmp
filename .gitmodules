@@ -1,0 +1,6 @@
+[submodule "includes/libpng"]
+	path = includes/libpng
+	url = https://github.com/pnggroup/libpng.git
+[submodule "includes/zlib"]
+	path = includes/zlib
+	url = https://github.com/madler/zlib.git

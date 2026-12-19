@@ -1,0 +1,11 @@
+package = libpng_kmp
+headers = libpng_kmp.h
+compilerOpts = -std=c11
+# libpng's gamma and color helpers reference pow()/floor(); Kotlin/Native does
+# not add libm to the final link line by default on these targets.
+linkerOpts.linux_x64 = -lm
+linkerOpts.linux_arm64 = -lm
+linkerOpts.android_arm64 = -lm
+linkerOpts.android_arm32 = -lm
+linkerOpts.android_x64 = -lm
+linkerOpts.android_x86 = -lm

@@ -1,0 +1,391 @@
+name: Test
+
+"on":
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Manual verification workflow: builds and tests the library and examples on
+# each host, publishes every artifact to the local Maven repository WITH
+# signing enabled, and verifies the generated artifacts and .asc signatures.
+# See AGENTS.md for the full target/runner matrix.
+jobs:
+  test-macos:
+    name: Test macOS (JVM + Apple + web)
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install latest
+          "$HOME/emsdk/emsdk" activate latest
+          echo "EMSDK=$HOME/emsdk" >> "$GITHUB_ENV"
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+
+      - name: Run JVM, native and web tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :libpng-kmp:jvmTest
+          :libpng-kmp:macosArm64Test
+          :libpng-kmp:jsNodeTest
+          :libpng-kmp:wasmJsNodeTest
+
+      - name: Compile remaining Apple targets
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :libpng-kmp:compileKotlinMacosX64
+          :libpng-kmp:compileKotlinIosArm64
+          :libpng-kmp:compileKotlinIosX64
+          :libpng-kmp:compileKotlinIosSimulatorArm64
+          :libpng-kmp:compileKotlinTvosArm64
+          :libpng-kmp:compileKotlinTvosSimulatorArm64
+          :libpng-kmp:compileKotlinWatchosArm64
+          :libpng-kmp:compileKotlinWatchosSimulatorArm64
+          :libpng-kmp:compileKotlinWatchosDeviceArm64
+
+      - name: Run examples (JVM, native, JS, Wasm)
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            :examples:decode:jvmRun :examples:encode:jvmRun :examples:inspect:jvmRun
+          ./gradlew --no-daemon --stacktrace \
+            :examples:decode:runDebugExecutableMacosArm64 \
+            :examples:encode:runDebugExecutableMacosArm64 \
+            :examples:inspect:runDebugExecutableMacosArm64
+          ./gradlew --no-daemon --stacktrace \
+            :examples:decode:jsNodeDevelopmentRun \
+            :examples:encode:jsNodeDevelopmentRun \
+            :examples:inspect:jsNodeDevelopmentRun
+          ./gradlew --no-daemon --stacktrace \
+            :examples:decode:wasmJsNodeDevelopmentRun \
+            :examples:encode:wasmJsNodeDevelopmentRun \
+            :examples:inspect:wasmJsNodeDevelopmentRun
+
+      - name: Publish macOS, Apple, web and darwin JNI artifacts to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :libpng-kmp:publishKotlinMultiplatformPublicationToMavenLocal
+          :libpng-kmp:publishJvmPublicationToMavenLocal
+          :libpng-kmp:publishMacosArm64PublicationToMavenLocal
+          :libpng-kmp:publishMacosX64PublicationToMavenLocal
+          :libpng-kmp:publishIosArm64PublicationToMavenLocal
+          :libpng-kmp:publishIosX64PublicationToMavenLocal
+          :libpng-kmp:publishIosSimulatorArm64PublicationToMavenLocal
+          :libpng-kmp:publishTvosArm64PublicationToMavenLocal
+          :libpng-kmp:publishTvosSimulatorArm64PublicationToMavenLocal
+          :libpng-kmp:publishWatchosArm64PublicationToMavenLocal
+          :libpng-kmp:publishWatchosSimulatorArm64PublicationToMavenLocal
+          :libpng-kmp:publishWatchosDeviceArm64PublicationToMavenLocal
+          :libpng-kmp:publishJsPublicationToMavenLocal
+          :libpng-kmp:publishWasmJsPublicationToMavenLocal
+          :jni-jvm-darwin-aarch64:publishToMavenLocal
+          :jni-jvm-darwin-x86_64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/libpng"
+          for artifact in \
+            libpng-kmp libpng-kmp-jvm \
+            libpng-kmp-macosarm64 libpng-kmp-macosx64 \
+            libpng-kmp-iosarm64 libpng-kmp-iosx64 libpng-kmp-iossimulatorarm64 \
+            libpng-kmp-tvosarm64 libpng-kmp-tvossimulatorarm64 \
+            libpng-kmp-watchosarm64 libpng-kmp-watchossimulatorarm64 libpng-kmp-watchosdevicearm64 \
+            libpng-kmp-js libpng-kmp-wasm-js \
+            libpng-kmp-jni-jvm-darwin-aarch64 libpng-kmp-jni-jvm-darwin-x86_64; do
+            if [ ! -d "$REPO/$artifact" ]; then
+              echo "FAIL: missing Maven Local artifact $artifact"
+              exit 1
+            fi
+          done
+          JNI_JAR=$(find "$REPO/libpng-kmp-jni-jvm-darwin-aarch64" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+          unzip -l "$JNI_JAR" | grep -q "libpng_jni.dylib" || { echo "FAIL: dylib missing from JNI jar"; exit 1; }
+          test -n "$(find "$REPO" -name '*.klib' -print -quit)" || { echo "FAIL: no klib published"; exit 1; }
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ]; then
+              echo "FAIL: missing signature $file.asc"
+              missing=1
+            elif ! grep -q "BEGIN PGP SIGNATURE" "$file.asc"; then
+              echo "FAIL: invalid signature file $file.asc"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          if command -v gpg >/dev/null 2>&1; then
+            gpg --batch --import "$RUNNER_TEMP/signing-key.gpg" >/dev/null 2>&1 || true
+            sample=$(find "$REPO" -name '*.pom.asc' -print -quit)
+            gpg --batch --verify "$sample" "${sample%.asc}"
+          fi
+          echo "OK: signed Maven Local artifacts verified"
+
+      - name: Stage npm package and smoke test wasm
+        run: |
+          ./gradlew --no-daemon --stacktrace :libpng-kmp:assembleWasmNpm
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { instantiateLibpngKmp, FORMAT, FILTER } from "./libpng-kmp/build/npm/libpng_kmp.js";
+            const libpng = instantiateLibpngKmp(
+              fs.readFileSync("./libpng-kmp/build/npm/libpng_wasm.wasm"),
+            );
+            if (libpng.version() !== "1.6.59") throw new Error("unexpected libpng " + libpng.version());
+            const rgba = new Uint8Array(4 * 4 * 4).fill(255);
+            const png = libpng.encode(rgba, 4, 4, FORMAT.RGBA, 9, FILTER.PAETH);
+            const info = libpng.readInfo(png);
+            const image = libpng.decode(png, FORMAT.RGBA);
+            if (info.width !== 4 || info.height !== 4 || image.width !== 4 || image.height !== 4) {
+              throw new Error("wasm round-trip failed");
+            }
+            console.log("OK: wasm npm smoke test", libpng.version(), libpng.zlibVersion());
+          '
+
+  test-linux:
+    name: Test Linux (JVM + Linux + cross + Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37.0" "platforms;android-37.1" "ndk;27.0.12077973" >/dev/null
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+          head -c 16 "$RUNNER_TEMP/signing-key.gpg" | od -c | head -2
+
+      - name: Run JVM, Linux, cross-target and Android native tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :libpng-kmp:jvmTest
+          :libpng-kmp:linuxX64Test
+          :libpng-kmp:linkDebugTestLinuxArm64
+          :libpng-kmp:linkDebugTestMingwX64
+          :libpng-kmp:compileKotlinLinuxArm64
+          :libpng-kmp:compileKotlinAndroidNativeArm64
+          :libpng-kmp:compileKotlinAndroidNativeArm32
+          :libpng-kmp:compileKotlinAndroidNativeX64
+          :libpng-kmp:compileKotlinAndroidNativeX86
+
+      - name: Run Linux examples
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :examples:decode:runDebugExecutableLinuxX64
+          :examples:encode:runDebugExecutableLinuxX64
+          :examples:inspect:runDebugExecutableLinuxX64
+
+      - name: Assemble Android example APKs
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :examples:decode-android:assembleDebug
+          :examples:encode-android:assembleDebug
+          :examples:inspect-android:assembleDebug
+
+      - name: Verify JNI libraries per ABI and static archives
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            lib="libpng-kmp/build/jniLibs/$abi/libpng_jni.so"
+            if [ ! -f "$lib" ]; then
+              echo "FAIL: no JNI library for $abi"
+              exit 1
+            fi
+            echo "OK: $abi $(du -h "$lib" | cut -f1)"
+          done
+          for target in linuxX64 linuxArm64 mingwX64 androidNativeArm64 androidNativeArm32 androidNativeX64 androidNativeX86; do
+            archive="libpng-kmp/build/native/$target/libpng_kmp.a"
+            if [ ! -f "$archive" ]; then
+              echo "FAIL: no static archive for $target"
+              exit 1
+            fi
+            echo "OK: $target $(du -h "$archive" | cut -f1)"
+          done
+
+      - name: Publish Android, Linux, MinGW and Android Native artifacts to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :libpng-kmp:publishAndroidPublicationToMavenLocal
+          :libpng-kmp:publishLinuxX64PublicationToMavenLocal
+          :libpng-kmp:publishLinuxArm64PublicationToMavenLocal
+          :libpng-kmp:publishMingwX64PublicationToMavenLocal
+          :libpng-kmp:publishAndroidNativeArm64PublicationToMavenLocal
+          :libpng-kmp:publishAndroidNativeArm32PublicationToMavenLocal
+          :libpng-kmp:publishAndroidNativeX64PublicationToMavenLocal
+          :libpng-kmp:publishAndroidNativeX86PublicationToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/libpng"
+          for artifact in \
+            libpng-kmp-android \
+            libpng-kmp-linuxx64 libpng-kmp-linuxarm64 libpng-kmp-mingwx64 \
+            libpng-kmp-androidnativearm64 libpng-kmp-androidnativearm32 \
+            libpng-kmp-androidnativex64 libpng-kmp-androidnativex86 \
+            libpng-kmp-jni-jvm-linux-x86_64 libpng-kmp-jni-jvm-linux-aarch64; do
+            if [ ! -d "$REPO/$artifact" ]; then
+              echo "FAIL: missing Maven Local artifact $artifact"
+              exit 1
+            fi
+          done
+          AAR=$(find "$REPO/libpng-kmp-android" -name '*.aar' -print -quit)
+          test -f "$AAR" || { echo "FAIL: Android AAR missing"; exit 1; }
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l "$AAR" | grep -q "jni/$abi/libpng_jni.so" || {
+              echo "FAIL: AAR lacks $abi JNI library"
+              exit 1
+            }
+          done
+          for classifier in linux-x86_64 linux-aarch64; do
+            JNI_JAR=$(find "$REPO/libpng-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            test -f "$JNI_JAR" || { echo "FAIL: $classifier JNI jar missing"; exit 1; }
+            unzip -l "$JNI_JAR" | grep -q "libpng_jni.so" || { echo "FAIL: libpng_jni.so missing from $classifier jar"; exit 1; }
+          done
+          for f in examples/decode/android/build/outputs/apk/debug/*.apk; do
+            for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+              unzip -l "$f" | grep -q "lib/$abi/libpng_jni.so" || {
+                echo "FAIL: $f lacks $abi JNI library"
+                exit 1
+              }
+            done
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ]; then
+              echo "FAIL: missing signature $file.asc"
+              missing=1
+            elif ! grep -q "BEGIN PGP SIGNATURE" "$file.asc"; then
+              echo "FAIL: invalid signature file $file.asc"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          if command -v gpg >/dev/null 2>&1; then
+            gpg --batch --import "$RUNNER_TEMP/signing-key.gpg" >/dev/null 2>&1 || true
+            sample=$(find "$REPO" -name '*.pom.asc' -print -quit)
+            gpg --batch --verify "$sample" "${sample%.asc}"
+          fi
+          echo "OK: signed Android/Linux/AndroidNative artifacts verified"
+
+  test-windows:
+    name: Test Windows (JVM + MinGW)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install MinGW
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Decode signing key
+        shell: pwsh
+        run: |
+          $keyPath = "${env:RUNNER_TEMP}\signing-key.gpg"
+          [IO.File]::WriteAllBytes(
+            $keyPath,
+            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          )
+          $keyBytes = [IO.File]::ReadAllBytes($keyPath)
+          Write-Output ("signing key bytes: " + $keyBytes.Length + ", header: " + (($keyBytes[0..3] | ForEach-Object { $_.ToString("x2") }) -join " "))
+
+      - name: Run JVM and MinGW tests
+        run: ./gradlew --no-daemon --stacktrace :libpng-kmp:jvmTest :libpng-kmp:mingwX64Test
+
+      - name: Publish the Windows JNI artifact to Maven Local
+        shell: pwsh
+        run: |
+          ./gradlew --no-daemon --stacktrace `
+            "-Psigning.keyId=${{ secrets.SIGNING_KEY_ID }}" `
+            "-Psigning.secretKeyRingFile=${env:RUNNER_TEMP}\signing-key.gpg" `
+            "-Psigning.password=${{ secrets.SIGNING_PASSWORD }}" `
+            :jni-jvm-windows-x86_64:publishToMavenLocal
+
+      - name: Verify Maven Local artifact and signature
+        shell: pwsh
+        run: |
+          $archive = "libpng-kmp\build\native\mingwX64\libpng_kmp.a"
+          if (!(Test-Path $archive)) { throw "Missing $archive" }
+          Write-Output "OK: static archive $((Get-Item $archive).Length) bytes"
+          $repo = Join-Path $env:USERPROFILE ".m2\repository\cn\enaium\libpng"
+          $dir = Join-Path $repo "libpng-kmp-jni-jvm-windows-x86_64"
+          $jar = Get-ChildItem -Path $dir -Recurse -Filter "libpng-kmp-jni-jvm-windows-x86_64-*.jar" |
+            Where-Object { $_.Name -notmatch "-(sources|javadoc)\.jar$" } |
+            Select-Object -First 1
+          if ($null -eq $jar) { throw "Missing Windows JNI jar under $dir" }
+          $entries = & jar tf $jar.FullName
+          if (-not ($entries -match "png_jni.dll")) { throw "png_jni.dll missing from $($jar.FullName)" }
+          $unsigned = 0
+          foreach ($file in (Get-ChildItem -Path $dir -Recurse -File | Where-Object { $_.Name -notmatch "\.asc$" -and $_.Name -notmatch "^maven-metadata" })) {
+            $asc = "$($file.FullName).asc"
+            if (!(Test-Path $asc)) { Write-Output "FAIL: missing signature $asc"; $unsigned = 1 }
+            elseif (-not (Select-String -Path $asc -Pattern "BEGIN PGP SIGNATURE" -Quiet)) {
+              Write-Output "FAIL: invalid signature $asc"; $unsigned = 1
+            }
+          }
+          if ($unsigned -ne 0) { throw "Signature verification failed" }
+          Write-Output "OK: Maven Local JNI jar contains png_jni.dll and is signed"

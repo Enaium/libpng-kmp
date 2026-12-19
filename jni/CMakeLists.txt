@@ -40,6 +40,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(BUILD_JNI "Build the JNI shared library" OFF)
 option(BUILD_WASM "Build the standalone WebAssembly module" OFF)
+# Set by the Gradle mingwX64 cinterop build: use the setjmp entry point present
+# in Kotlin/Native's bundled MinGW sysroot (see libpng_kmp.c).
+option(PNGKMP_KONAN_MINGW_COMPAT "Build for Kotlin/Native's MinGW sysroot" OFF)
 
 set(LIBPNG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../includes/libpng")
 set(ZLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../includes/zlib")
@@ -158,6 +161,11 @@ elseif(PNGKMP_INTEL_SSE2)
   target_compile_definitions(pngkmp PRIVATE PNG_ARM_NEON_OPT=0 PNG_INTEL_SSE_OPT=1)
 else()
   target_compile_definitions(pngkmp PRIVATE PNG_ARM_NEON_OPT=0 PNG_INTEL_SSE_OPT=0)
+endif()
+if(PNGKMP_KONAN_MINGW_COMPAT)
+  target_compile_options(pngkmp PRIVATE
+    -include "${CMAKE_CURRENT_SOURCE_DIR}/include/libpng_kmp_mingw_compat.h"
+  )
 endif()
 
 if(UNIX)

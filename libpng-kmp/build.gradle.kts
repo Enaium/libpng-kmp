@@ -572,6 +572,7 @@ if (hostOs.isMacOsX) {
         "-DCMAKE_SYSTEM_NAME=Windows",
         "-DCMAKE_SYSTEM_PROCESSOR=x86_64",
         "-DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc",
+        "-DPNGKMP_KONAN_MINGW_COMPAT=ON",
     ))
 } else if (hostOs.isLinux) {
     registerNativeBuildTasks("linuxX64")
@@ -588,11 +589,13 @@ if (hostOs.isMacOsX) {
         "-DCMAKE_SYSTEM_NAME=Windows",
         "-DCMAKE_SYSTEM_PROCESSOR=x86_64",
         "-DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc",
+        "-DPNGKMP_KONAN_MINGW_COMPAT=ON",
     ))
 } else if (hostOs.isWindows) {
     registerNativeBuildTasks("mingwX64", listOf(
         "-G", if (System.getenv("MSYSTEM") != null) "MSYS Makefiles" else "MinGW Makefiles",
         "-DCMAKE_C_COMPILER=gcc",
+        "-DPNGKMP_KONAN_MINGW_COMPAT=ON",
     ))
 }
 

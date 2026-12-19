@@ -263,6 +263,12 @@ npm publishing is manual (`:libpng-kmp:publishWasmNpm` with
   optimizations are enabled only for 64-bit ARM (NEON) and 64-bit x86 (SSE2).
 - JNI: every `external fun` in `libpng-kmp/src/jvmMain/.../Jni.kt` has a
   matching `Java_cn_enaium_libpng_Jni_<name>` export in `jni/libpng_jni.c`.
+- MinGW: the mingwX64 cinterop archive is compiled with
+  `PNGKMP_KONAN_MINGW_COMPAT=ON`, which force-includes
+  `jni/include/libpng_kmp_mingw_compat.h` so all `setjmp` calls use the classic
+  `_setjmp` entry point present in Kotlin/Native's bundled MinGW sysroot
+  instead of the newer UCRT `__intrinsic_setjmpex` symbol. The Windows JNI DLL
+  build does not set this option and keeps the native compiler's setjmp.
 - Native: `nativeMain` is a shared intermediate source set; avoid platform
   declarations with target-width-dependent types (e.g. `platform.posix.memcpy`
   with `size_t`) in shared code because metadata compilation rejects them. Use
